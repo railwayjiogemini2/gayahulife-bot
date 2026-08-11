@@ -157,11 +157,78 @@ def db_set_pw(pw: str):
     con.commit()
     con.close()
 
+def _db_get(key):
+    con = _db_connect()
+    row = con.execute("SELECT value FROM vault_meta WHERE key=?", (key,)).fetchone()
+    con.close()
+    return row[0] if row else None
+
+def _db_set(key, val):
+    con = _db_connect()
+    con.execute("INSERT OR REPLACE INTO vault_meta(key,value) VALUES(?,?)", (key, val))
+    con.commit()
+    con.close()
+
+def vault_save(category: str, filename: str, content: bytes, folder: str = ""):
+    size = len(content)
+    con = _db_connect()
+    con.execute(
+        "INSERT OR REPLACE INTO files_vault"
+        "(category, folder, filename, content, size, added_at, is_local, file_path)"
+        " VALUES (?, ?, ?, ?, ?, ?, 0, NULL)",
+        (category, folder, filename, content, size, datetime.now().isoformat()))
+    con.commit()
+    con.close()
+
+def vault_get(category: str, filename: str, folder: str = "") -> bytes | None:
+    con = _db_connect()
+    row = con.execute(
+        "SELECT content FROM files_vault WHERE category=? AND folder=? AND filename=?",
+        (category, folder, filename)).fetchone()
+    con.close()
+    return bytes(row[0]) if row else None
+
+def vault_list(category, folder=None):
+    con = _db_connect()
+    if folder is not None:
+        rows = con.execute("SELECT folder, filename, size, added_at FROM files_vault WHERE category=? AND folder=? ORDER BY filename", (category, folder)).fetchall()
+    else:
+        rows = con.execute("SELECT folder, filename, size, added_at FROM files_vault WHERE category=? ORDER BY folder, filename", (category,)).fetchall()
+    con.close()
+    return rows
+
+def vault_list_folders():
+    con = _db_connect()
+    rows = con.execute("SELECT DISTINCT folder FROM files_vault WHERE category='folder_file' ORDER BY folder").fetchall()
+    con.close()
+    return [r[0] for r in rows if r[0]]
+
+def get_scripts():
+    rows = vault_list("script")
+    return sorted(r[1] for r in rows if r[1].endswith((".py", ".js")))
+
 bot = telebot.TeleBot(API_TOKEN)
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
-# Basic Controls & Handlers
+def _btn(text, cb): 
+    return types.InlineKeyboardButton(text, callback_data=cb)
+
+# MAIN KEYBOARD MENU (CONTROL PANEL)
+def kb_main():
+    mk = types.InlineKeyboardMarkup(row_width=2)
+    mk.add(_btn("📋 Scripts",         "list_scripts"),
+           _btn("📤 Upload Script",   "upload"))
+    mk.add(_btn("📁 Folders",         "list_folders"),
+           _btn("🗄️ Database Files",  "list_dbfiles"))
+    mk.add(_btn("🧟 Zombie Mode",     "zombie_menu"),
+           _btn("🖥️ VPS Explorer",    "vps_open"))
+    mk.add(_btn("📊 System Monitor",  "sys_monitor"),
+           _btn("💾 Backup Now",      "backup_now"))
+    mk.add(_btn("📦 Install Lib",     "install_lib"),
+           _btn("🔧 Shell Command",   "shell_cmd"))
+    return mk
+
 @bot.message_handler(commands=["start"])
 def cmd_start(m):
     uid = m.from_user.id
@@ -174,7 +241,7 @@ def cmd_start(m):
         
     global ACTIVE_ADMIN, _DB_UNLOCKED
     if _DB_UNLOCKED and ACTIVE_ADMIN == uid:
-        bot.send_message(cid, "👑 *Admin Script Manager V3*\nSystem is unlocked and ready.", parse_mode="Markdown")
+        bot.send_message(cid, "👑 *Admin Script Manager V3*\nControl Panel Options:", parse_mode="Markdown", reply_markup=kb_main())
         return
 
     bot.send_message(cid, "🔐 *Please enter your DB Password to unlock:*", parse_mode="Markdown")
@@ -219,9 +286,29 @@ def handle_text(m):
             _DB_KEY = pw
             _DB_UNLOCKED = True
             ACTIVE_ADMIN = uid
-            bot.send_message(cid, "✅ *Unlocked successfully!* Welcome Admin.", parse_mode="Markdown")
+            bot.send_message(cid, "✅ *Unlocked successfully!* Welcome Admin.", parse_mode="Markdown", reply_markup=kb_main())
         else:
             bot.send_message(cid, "❌ Wrong Password! Try again.")
+
+@bot.callback_query_handler(func=lambda c: True)
+def handle_cb(call):
+    uid = call.from_user.id
+    if uid not in ALLOWED_ADMINS: return
+    cid = call.message.chat.id
+    mid = call.message.message_id
+    data = call.data
+
+    if data == "main_menu":
+        bot.edit_message_text("👑 *Admin Script Manager V3*\nControl Panel Options:", cid, mid, parse_mode="Markdown", reply_markup=kb_main())
+    elif data == "list_scripts":
+        sc = get_scripts()
+        bot.edit_message_text(f"📋 *Scripts* ({len(sc)} total):", cid, mid, parse_mode="Markdown")
+    elif data == "sys_monitor":
+        cpu = psutil.cpu_percent()
+        ram = psutil.virtual_memory().percent
+        bot.edit_message_text(f"📊 *System Status*\nCPU Usage: `{cpu}%`\nRAM Usage: `{ram}%`", cid, mid, parse_mode="Markdown")
+    else:
+        bot.answer_callback_query(call.id, f"Clicked: {data}")
 
 if __name__ == "__main__":
     log.info("Starting @gayahulifebot Manager...")
